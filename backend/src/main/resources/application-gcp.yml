@@ -19,3 +19,4 @@ spring:
           dimensions: 1536
 app:
   embedding-model-id: ${spring.ai.google.genai.embedding.text.model}/1536
+  retrieval.rerank-candidates: 5

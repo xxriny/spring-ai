@@ -39,6 +39,7 @@ class ModelProfileConfigurationTest {
                 assertEquals("global", environment.getProperty("spring.ai.google.genai.location"));
                 assertEquals("global", environment.getProperty("spring.ai.google.genai.embedding.location"));
                 assertEquals("gemini-embedding-001/1536", environment.getProperty("app.embedding-model-id"));
+                assertEquals("5", environment.getProperty("app.retrieval.rerank-candidates"));
                 assertNull(environment.getProperty("spring.ai.google.genai.api-key"));
                 assertNull(environment.getProperty("spring.ai.google.genai.credentials-uri"));
             });

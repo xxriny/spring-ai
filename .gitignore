@@ -7,6 +7,7 @@ frontend/dist/
 frontend/tsconfig.tsbuildinfo
 frontend/preview.png
 data/
+evaluation/results/
 .env
 infrastructure/deploy/.env
 *.log

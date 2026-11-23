@@ -18,6 +18,23 @@ CREATE TABLE IF NOT EXISTS knowledge_chunk (
   document_id UUID NOT NULL REFERENCES knowledge_document(id) ON DELETE CASCADE,
   chunk_id TEXT NOT NULL PRIMARY KEY
 );
+CREATE UNIQUE INDEX IF NOT EXISTS knowledge_chunk_document_chunk ON knowledge_chunk(document_id, chunk_id);
+CREATE TABLE IF NOT EXISTS graph_relation (
+  id BIGSERIAL PRIMARY KEY,
+  document_id UUID NOT NULL REFERENCES knowledge_document(id) ON DELETE CASCADE,
+  evidence_chunk_id TEXT NOT NULL,
+  source_key VARCHAR(100) NOT NULL,
+  predicate VARCHAR(30) NOT NULL,
+  target_key VARCHAR(100) NOT NULL,
+  evidence_quote TEXT NOT NULL,
+  extractor_model VARCHAR(120) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (document_id, evidence_chunk_id) REFERENCES knowledge_chunk(document_id, chunk_id) ON DELETE CASCADE,
+  UNIQUE (document_id, evidence_chunk_id, source_key, predicate, target_key)
+);
+CREATE INDEX IF NOT EXISTS graph_relation_source ON graph_relation(source_key);
+CREATE INDEX IF NOT EXISTS graph_relation_target ON graph_relation(target_key);
+CREATE INDEX IF NOT EXISTS graph_relation_evidence ON graph_relation(evidence_chunk_id);
 CREATE TABLE IF NOT EXISTS conversation (
   id UUID PRIMARY KEY,
   owner_id VARCHAR(100) NOT NULL,

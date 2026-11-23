@@ -167,6 +167,39 @@ npm --prefix frontend run dev
 
 브라우저에서 `http://localhost:5173`을 열고 `admin` 또는 `user`로 로그인한다. 백엔드 시작 시 `schema.sql`, Spring AI의 pgvector·JDBC 메모리 스키마 초기화가 실행된다. 시작 실패 시 아래 장애 대응을 확인한다.
 
+### 선택 사항: 공용 문서 GraphRAG 실험
+
+관계 그래프는 문서의 “A가 B를 사용한다” 같은 연결을 별도 색인해, 일반 검색에서 찾은 청크의 이웃 근거를 찾는 실험이다. 기본값 `app.graph.enabled=false`에서는 기존 검색만 실행한다. `graph_relation`은 앱 시작 시 생성되지만, **문서 관계 추출은 명시한 문서 ID가 없으면 실행되지 않는다.** 추출 모델은 로컬 Ollama `qwen3.5:9b`다. 문서 청크마다 최대 한 번 호출하므로 `max-chunks`는 모델 호출 상한이다. 이 단계는 Vertex AI를 호출하지 않는다.
+
+1. 기존 백엔드를 중지한다. 로컬 Compose DB에서 공식 문서 중 공용 문서 ID를 확인한다. 문서 원문이나 비밀번호를 출력하지 않는다.
+
+   ```bash
+   docker compose -f infrastructure/compose.yaml exec -T db psql -U springrag -d springrag -c "SELECT id,title FROM knowledge_document WHERE scope='SHARED' ORDER BY created_at;"
+   ```
+
+2. 평소와 같이 `.env`를 읽은 백엔드 터미널에서 아래 명령을 실행한다. `<문서 UUID>`는 위 결과의 실제 ID로 바꾼다. 해당 문서에 청크가 20개보다 많으면 **Ollama 호출 전에 실패**한다. 그때는 청크 수를 확인한 뒤 `APP_GRAPH_MAX_CHUNKS`를 필요한 수로 올리되 100 이하로 둔다. 성공 시 `graph_build_completed` 로그에 문서 ID, 저장 관계 수, 상한이 남는다. 모델 출력이 잘못되거나 근거가 없으면 기존 그래프를 보존한다.
+
+   ```bash
+   APP_GRAPH_REBUILD_DOCUMENT_ID=<문서 UUID> APP_GRAPH_MAX_CHUNKS=20 mvn -pl backend spring-boot:run
+   ```
+
+3. 관계 수를 확인한 뒤 백엔드를 중지하고 `APP_GRAPH_REBUILD_DOCUMENT_ID` 없이 다시 시작한다. 그래프 검색을 시험할 때만 `APP_GRAPH_ENABLED=true`를 붙인다. 개인 문서는 이 설정과 무관하게 그래프를 조회하지 않는다.
+
+   ```bash
+   docker compose -f infrastructure/compose.yaml exec -T db psql -U springrag -d springrag -c "SELECT document_id,extractor_model,count(*) FROM graph_relation GROUP BY document_id,extractor_model;"
+   APP_GRAPH_ENABLED=true mvn -pl backend spring-boot:run
+   ```
+
+4. 비교할 때는 백엔드를 한 번에 하나만 실행한다. `APP_GRAPH_ENABLED` 없이 시작한 **기본 검색**, `APP_GRAPH_ENABLED=true`로 다시 시작한 **그래프 검색**에서 각각 아래 평가를 실행한다. 두 실행 모두 동일한 DB·공식 문서 색인·리랭커 모델을 사용해야 한다. 결과는 Git에서 제외되는 `evaluation/results/graph-<variant>-<UTC>/`에 별도 저장된다. `config.json`의 variant는 실행자가 지정한 값이므로 실제 설정과 일치하는지 확인한다. 스크립트는 검색 6회만 수행하고 문서 수집·답변 생성은 하지 않는다. 최종 답변의 사실성 평가는 별도로 해야 한다.
+
+   ```bash
+   export EVAL_ADMIN_PASSWORD="$APP_ADMIN_PASSWORD"
+   python3 evaluation/evaluate_graph.py --variant baseline --execute
+   python3 evaluation/evaluate_graph.py --variant graph --execute
+   ```
+
+   위 두 명령은 동시에 실행하는 예시가 아니다. 각 명령 전에 해당 variant로 백엔드를 재시작한다. `summary.json`의 `passages.hit@3`, `passages.mrr`, `meanSearchMs`를 비교하고, 기존 16문항의 회귀도 확인한다. 그래프 성능이 나쁘거나 지연이 크면 `APP_GRAPH_ENABLED`를 제거해 즉시 기본 검색으로 되돌린다. 관계 데이터 자체를 지울 필요는 없다. 공용 문서를 갱신·삭제하면 해당 문서 관계는 자동 삭제되므로 다시 구축해야 한다.
+
 ## 상태 확인
 
 다음 확인은 문서 임베딩이나 검색 질문 임베딩을 호출하지 않는다.

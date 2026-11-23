@@ -17,9 +17,47 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import dev.springrag.common.port.VectorIndex;
+import dev.springrag.common.port.GraphIndex;
 import dev.springrag.infrastructure.SpringAiVectorIndex;
 
 class RetrievalServiceTest {
+    @Test @DisplayName("그래프 실험을 켜면 공용 검색에만 근거 청크 두 건을 후보로 추가한다")
+    void graphAddsOnlySharedEvidenceWithinCandidateBudget() {
+        List<Document> semantic = new ArrayList<>();
+        for (int i = 0; i < 5; i++) semantic.add(doc("base-" + i, "기본 근거 " + i, "SHARED", "", "doc-" + i, 0));
+        var graph = new GraphIndex() {
+            @Override public List<Document> sourceChunks(java.util.UUID id) { throw new AssertionError(); }
+            @Override public void replaceShared(java.util.UUID id, List<Relation> relations, String model) { throw new AssertionError(); }
+            @Override public List<Document> expandShared(List<String> seeds, int hops, int limit) {
+                assertEquals(List.of("base-0", "base-1", "base-2"), seeds);
+                assertEquals(2, hops);
+                assertEquals(2, limit);
+                return List.of(doc("graph-1", "연결 근거", "SHARED", "", "graph-doc", 0),
+                    doc("private", "개인 내용", "PRIVATE", "alice", "secret", 0));
+            }
+        };
+        var result = new RetrievalService(vectorStore(new AtomicReference<>(), semantic),
+            (query, texts) -> texts.stream().map(t -> t.contains("연결") ? 10.0 : 1.0).toList(),
+            emptyDao(), graph, 5, true).search("연결", "SHARED", "alice");
+        assertEquals(5, result.candidates().size());
+        assertTrue(result.candidates().stream().anyMatch(h -> h.chunkId().equals("graph-1")));
+        assertTrue(result.candidates().stream().noneMatch(h -> h.chunkId().equals("private")));
+        assertEquals("graph-1", result.passages().get(0).chunkId());
+    }
+
+    @Test @DisplayName("개인 문서 검색과 기능이 꺼진 검색에서는 그래프 저장소를 조회하지 않는다")
+    void graphIsSkippedForPrivateAndDisabledSearches() {
+        var graph = new GraphIndex() {
+            @Override public List<Document> sourceChunks(java.util.UUID id) { throw new AssertionError(); }
+            @Override public void replaceShared(java.util.UUID id, List<Relation> relations, String model) { throw new AssertionError(); }
+            @Override public List<Document> expandShared(List<String> seeds, int hops, int limit) { throw new AssertionError(); }
+        };
+        var source = vectorStore(new AtomicReference<>(), List.of(doc("one", "근거", "PRIVATE", "alice", "doc", 0)));
+        assertEquals(1, new RetrievalService(source, (query, texts) -> List.of(1.0), emptyDao(), graph, 5, true)
+            .search("근거", "PRIVATE", "alice").candidates().size());
+        assertEquals(1, new RetrievalService(source, (query, texts) -> List.of(1.0), emptyDao(), graph, 5, false)
+            .search("근거", "SHARED", "alice").candidates().size());
+    }
     @Test @DisplayName("BM25 단독 결과도 결합하고 상위 세 건만 passage로 만든다")
     void bm25OnlyHitSurvivesFusionAndOnlyTopThreeBecomePassages() {
         var vectors = vectorStore(new AtomicReference<>(), List.of(
@@ -92,6 +130,20 @@ class RetrievalServiceTest {
         var tokens = new JTokkitTokenCountEstimator();
         assertTrue(result.passages().stream().allMatch(p -> tokens.estimate(p.text()) <= 1200));
         assertTrue(result.passages().stream().mapToInt(p -> tokens.estimate(p.text())).sum() <= 3600);
+    }
+
+    @Test @DisplayName("배포 설정은 열 건을 검색해도 상위 다섯 건만 재정렬한다")
+    void deploymentReranksOnlyFiveCandidates() {
+        List<Document> semantic = new ArrayList<>();
+        for (int i = 0; i < 10; i++) semantic.add(doc("v" + i, "근거 " + i, "SHARED", "", "d" + i, 0));
+        AtomicReference<SearchRequest> request = new AtomicReference<>();
+        var result = new RetrievalService(vectorStore(request, semantic), (query, texts) -> {
+            assertEquals(5, texts.size());
+            return texts.stream().map(text -> 1.0).toList();
+        }, emptyDao(), 5).search("근거", "SHARED", "alice");
+        assertEquals(10, request.get().getTopK());
+        assertEquals(5, result.candidates().size());
+        assertEquals(3, result.passages().size());
     }
 
     @Test @DisplayName("인접 PDF 표 행의 마크다운 경계를 유지한다")
