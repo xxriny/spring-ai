@@ -173,7 +173,7 @@ function App() {
       setQuestion('')
       const response = await fetch(`${apiBase}/conversations/${conversation.id}/messages/stream`, {
         method: 'POST',
-        headers: { Authorization: authorization, 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+        headers: { Authorization: authorization, 'Content-Type': 'application/json', Accept: 'application/x-ndjson, application/json' },
         body: JSON.stringify({ text })
       })
       if (!response.ok) {
