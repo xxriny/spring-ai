@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.ArrayList;
 import org.springframework.ai.document.Document;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.boot.context.event.ApplicationStartedEvent;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
@@ -48,7 +48,7 @@ public class JdbcRetrievalDao implements RetrievalDao {
      * 현재 모델과 다른 벡터가 있으면 시작을 거부하고 BM25 색인을 준비한다.
      * @throws IllegalStateException 현재 모델과 다른 임베딩 문서가 있는 경우
      */
-    @EventListener(ApplicationReadyEvent.class)
+    @EventListener(ApplicationStartedEvent.class)
     public void initializeIndex() {
         Long incompatible = db.queryForObject("SELECT count(*) FROM vector_store WHERE metadata->>'embeddingModel' IS DISTINCT FROM ?",
             Long.class, embeddingModelId);

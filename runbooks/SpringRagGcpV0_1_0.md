@@ -1,8 +1,10 @@
 # Spring RAG GCP 모델 설정 런북 (v0.1.0)
 
-이 문서는 백엔드의 `gcp` 프로필, 색인 분리, VM Compose 배포 절차를 기록한다. Vertex AI 실호출과 유료 품질 평가는 아직 수행하지 않았다.
+이 문서는 백엔드의 `gcp` 프로필, 색인 분리, VM Compose 배포 절차를 기록한다. 2026-10-29 사용자가 VM 서비스 계정의 Vertex AI 채팅 직접 호출 성공을 보고했지만 HTTP 응답·사용량 원본은 보관되지 않았다. 2026-11-23에는 로컬 `gcloud` 사용자 계정으로 아래의 단일 직접 호출을 확인했다. 임베딩 실호출과 앱 전체 경로의 유료 품질 평가는 아직 검증하지 않았다.
 
-공개 방문자 세션·한도·API 계약은 [공개 체험 명세](../docs/PublicDemo.md)에 기록한다. 현재 VM에 이미지를 배포하거나 실제 두 브라우저로 권한을 검증하지는 않았다.
+로컬 GraphRAG 실험의 `graph_relation` 테이블은 스키마에 추가되지만 GCP 프로필에서는 관계 추출기가 실행되지 않고 `app.graph.enabled` 기본값도 `false`다. VM에서 그래프 실험을 켜거나 Vertex AI로 관계를 추출하는 것은 이번 변경 범위 밖이며, 별도의 품질·지연·비용 승인 전에는 수행하지 않는다.
+
+공개 방문자 세션·한도·API 계약은 [공개 체험 명세](../docs/PublicDemo.md)에 기록한다. 사용자가 VM에서 이미지 실행을 보고했지만 실제 두 브라우저의 권한 분리 검증은 아직 기록되지 않았다.
 
 ## 모델과 인증
 
@@ -43,8 +45,12 @@ VM에는 전용 서비스 계정을 연결하고 Vertex AI 사용자 권한을 �
 
 Mac에서 직접 이미지를 빌드하면 VM의 `linux/amd64`와 CPU 아키텍처가 다를 수 있다. 빌드·푸시에는 `docker buildx build --platform linux/amd64 --push`를 사용하고 이미지 태그에는 **빌드한 코드의 커밋 SHA**를 넣는다. 현재 작업 트리가 커밋되지 않았으면 `git rev-parse HEAD`의 SHA는 이미지 내용과 다르므로 먼저 작업 내용을 검토·커밋해야 한다.
 
-`.github/workflows/ci.yml`은 PR과 `main`에서 Java 단위·DB 통합 테스트, Python 테스트, React 두 모드 빌드, Compose 형식 및 4개 컨테이너 빌드를 검증한다. `main` 푸시에서 검증이 끝나면 GitHub Actions 저장소 변수 `GCP_WIF_PROVIDER`(제공자 전체 이름)와 `GCP_IMAGE_PUBLISHER`(서비스 계정 이메일)를 사용해 Workload Identity Federation으로 인증하고, 4개 이미지를 Artifact Registry의 `spring-rag` 저장소에 커밋 SHA 태그로 게시한다. PR에는 게시 권한을 사용하지 않는다. GitHub Actions의 최초 빌드 검증은 [실행 기록](https://github.com/xxriny/spring-ai/actions/runs/40650609705)으로 확인했지만, 이미지 게시·VM 배포·수동 승인·헬스 체크 실패 시 자동 롤백은 아직 실증되지 않았다.
+`.github/workflows/ci.yml`은 PR과 `main`에서 Java 단위·DB 통합 테스트, Python 테스트, React 두 모드 빌드, Compose 형식 및 4개 컨테이너 빌드를 검증한다. `main` 푸시에서 검증이 끝나면 GitHub Actions 저장소 변수 `GCP_WIF_PROVIDER`(제공자 전체 이름)와 `GCP_IMAGE_PUBLISHER`(서비스 계정 이메일)를 사용해 Workload Identity Federation으로 인증하고, 4개 이미지를 Artifact Registry의 `spring-rag` 저장소에 커밋 SHA 태그로 게시한다. PR에는 게시 권한을 사용하지 않는다. GitHub Actions의 최초 빌드 검증은 [실행 기록](https://github.com/xxriny/spring-ai/actions/runs/40650609705)으로 확인했다. 사용자가 후속 이미지 게시와 VM 배포를 보고했지만 수동 승인·헬스 체크 실패 시 자동 롤백은 아직 실증되지 않았다.
 
 ## 현재 검증 경계
 
-`ModelProfileConfigurationTest`는 로컬과 GCP 프로필의 모델·차원·키 파일 미설정을, `KnowledgeServiceTest`는 청크 메타데이터를, `JdbcRetrievalDaoIT`는 로컬 벡터가 GCP 시작 검사에서 거절되는 것을 검증한다. 이 테스트는 Vertex AI를 호출하지 않으므로 서비스 계정 권한, 글로벌 엔드포인트 응답, 실제 1536차원 반환, 과금·품질은 확인하지 않는다. 운영 환경에 적용하기 전 [Google Cloud 모델 위치](https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/locations)와 가격을 다시 확인한다.
+2026-11-23 로컬 `gcloud`의 활성 프로젝트를 `spring-rag-demo`로 바꾼 뒤, 활성 사용자 계정으로 글로벌 엔드포인트의 `gemini-3.5-flash-lite:generateContent`를 공개 예문에 **1회** 호출했다. HTTP 200, 응답 `modelVersion=gemini-3.5-flash-lite`, 사용량 입력 45토큰·출력 55토큰·총 100토큰이었다. [공식 글로벌 텍스트 요금](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing)의 입력 $0.30/100만 토큰, 출력 $2.50/100만 토큰을 적용한 계산값은 약 $0.000151이며 실제 청구액·무료 크레딧 차감액은 결제 화면에서 확인해야 한다. 시험 프롬프트는 관계 1건의 JSON 배열을 반환해 모델 호출과 추출 가능성만 보여준다. 현재 앱의 `{\"relations\":[...]}` 계약, VM 서비스 계정, 임베딩, 검색·답변 API는 이 호출로 검증되지 않았다.
+
+2026-10-29 사용자 제공 VM 측정에서 CPU 리랭커는 짧은 후보 10개에 93.866초, 5개에 23.113초가 걸렸다. 백엔드의 리랭커 HTTP 제한은 120초이며 실제 긴 문서 요청에서 시간 초과가 관찰됐다. `gcp` 프로필은 벡터·BM25 각각 10개를 조회한 뒤 RRF 상위 5개만 리랭킹한다. 로컬은 10개를 유지한다. 이 변경의 실제 문서 지연 시간과 16문항 Hit@3·MRR은 새 이미지를 VM에 배포한 뒤 확인해야 한다. 스트리밍 화면은 NDJSON과 JSON 오류를 모두 수락해 스트림 시작 전 실패 문구를 표시한다.
+
+`ModelProfileConfigurationTest`는 로컬과 GCP 프로필의 모델·차원·후보 수·키 파일 미설정을, `RetrievalServiceTest`는 GCP 후보 5개 제한을, `KnowledgeServiceTest`는 청크 메타데이터를, `JdbcRetrievalDaoIT`는 로컬 벡터가 GCP 시작 검사에서 거절되는 것을 검증한다. 이 테스트는 Vertex AI를 호출하지 않으므로 앱을 통한 생성 성공, 실제 1536차원 반환, 과금·품질은 확인하지 않는다. 운영 환경에 적용하기 전 [Google Cloud 모델 위치](https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/locations)와 가격을 다시 확인한다.

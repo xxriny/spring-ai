@@ -14,6 +14,9 @@ import java.util.Objects;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.tokenizer.JTokkitTokenCountEstimator;
 import dev.springrag.common.port.VectorIndex;
+import dev.springrag.common.port.GraphIndex;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -23,10 +26,14 @@ public class RetrievalService {
     private static final Logger log = LoggerFactory.getLogger(RetrievalService.class);
     private static final int TOP_K = 10;
     private static final int PASSAGE_K = 3;
+    private static final int GRAPH_POOL_K = 20;
     private static final int RRF_K = 60;
     private final VectorIndex vectors;
     private final Reranker reranker;
     private final RetrievalDao dao;
+    private final GraphIndex graph;
+    private final boolean graphEnabled;
+    private final int rerankCandidates;
     private final JTokkitTokenCountEstimator tokens = new JTokkitTokenCountEstimator();
 
     /**
@@ -36,9 +43,44 @@ public class RetrievalService {
      * @param dao BM25와 인접 청크 조회 포트
      */
     public RetrievalService(VectorIndex vectors, Reranker reranker, RetrievalDao dao) {
+        this(vectors, reranker, dao, null, TOP_K, false);
+    }
+
+    /**
+     * 실행 환경의 리랭킹 후보 상한을 적용한다.
+     * @param vectors 권한 필터를 적용하는 벡터 검색 포트
+     * @param reranker 후보 재정렬 포트
+     * @param dao BM25와 인접 청크 조회 포트
+     * @param rerankCandidates RRF 상위 후보 중 재정렬할 개수
+     * @throws IllegalArgumentException 후보 상한이 최종 passage 수보다 작거나 검색 상한보다 큰 경우
+     */
+    public RetrievalService(VectorIndex vectors, Reranker reranker, RetrievalDao dao,
+                            int rerankCandidates) {
+        this(vectors, reranker, dao, null, rerankCandidates, false);
+    }
+
+    /**
+     * 공용 문서 그래프 확장을 실험 설정에 따라 적용한다.
+     * @param vectors 권한 필터를 적용하는 벡터 검색 포트
+     * @param reranker 후보 재정렬 포트
+     * @param dao BM25와 인접 청크 조회 포트
+     * @param graph 공용 문서 관계 그래프
+     * @param rerankCandidates 재정렬 후보 상한
+     * @param graphEnabled 공용 검색의 그래프 확장 여부
+     * @throws IllegalArgumentException 후보 상한이 유효하지 않은 경우
+     */
+    @Autowired
+    public RetrievalService(VectorIndex vectors, Reranker reranker, RetrievalDao dao, GraphIndex graph,
+                            @Value("${app.retrieval.rerank-candidates:10}") int rerankCandidates,
+                            @Value("${app.graph.enabled:false}") boolean graphEnabled) {
+        if (rerankCandidates < PASSAGE_K || rerankCandidates > TOP_K)
+            throw new IllegalArgumentException("리랭킹 후보 수는 3~10개여야 합니다");
         this.vectors = vectors;
         this.reranker = reranker;
         this.dao = dao;
+        this.graph = graph;
+        this.graphEnabled = graphEnabled;
+        this.rerankCandidates = rerankCandidates;
     }
 
     /**
@@ -64,11 +106,27 @@ public class RetrievalService {
         List<Document> lexical = dao.bm25(query, scope, owner, TOP_K);
         long bm25Done = System.nanoTime();
         List<Document> fused = fuse(semantic, lexical);
+        int graphCount = 0;
+        if (graphEnabled && graph != null && "SHARED".equals(scope) && !fused.isEmpty()) {
+            List<String> baselineIds = fused.stream().map(Document::getId).toList();
+            Map<String, Document> eligible = new LinkedHashMap<>();
+            for (Document doc : graph.expandShared(fused.stream().limit(3).map(Document::getId).toList(), 2, GRAPH_POOL_K)) {
+                if ("SHARED".equals(doc.getMetadata().get("scope")) && !baselineIds.contains(doc.getId()))
+                    eligible.putIfAbsent(doc.getId(), doc);
+            }
+            List<Document> expanded = eligible.values().stream()
+                .sorted(Comparator.comparingInt((Document d) -> headerScore(d.getText(), query)).reversed()
+                    .thenComparing(Document::getId))
+                .limit(2).toList();
+            fused = withGraph(fused, expanded);
+            graphCount = expanded.size();
+        }
+        long graphDone = System.nanoTime();
         List<SearchHitDto> vectorHits = hits(semantic);
         List<SearchHitDto> bm25Hits = hits(lexical);
         List<SearchHitDto> candidates = hits(fused);
         if (fused.isEmpty()) {
-            logSearch(scope, semantic.size(), lexical.size(), 0, 0, start, vectorDone, bm25Done, bm25Done, bm25Done);
+            logSearch(scope, semantic.size(), lexical.size(), 0, 0, graphCount, start, vectorDone, bm25Done, graphDone, graphDone, graphDone);
             return new SearchResultDto(vectorHits, bm25Hits, candidates, List.of(), List.of());
         }
         List<Double> scores = reranker.scores(query, fused.stream().map(Document::getText).toList());
@@ -86,30 +144,47 @@ public class RetrievalService {
             reranked.add(hit(anchor, rank + 1, scores.get(index)));
             if (rank < PASSAGE_K) passages.add(passage(anchor, rank + 1, scores.get(index), scope, owner, query));
         }
-        logSearch(scope, semantic.size(), lexical.size(), fused.size(), passages.size(),
-            start, vectorDone, bm25Done, rerankDone, System.nanoTime());
+        logSearch(scope, semantic.size(), lexical.size(), fused.size(), passages.size(), graphCount,
+            start, vectorDone, bm25Done, graphDone, rerankDone, System.nanoTime());
         return new SearchResultDto(vectorHits, bm25Hits, candidates, reranked, passages);
     }
 
     private static void logSearch(String scope, int vectorCount, int bm25Count, int fusedCount, int passageCount,
-                                  long start, long vectorDone, long bm25Done, long rerankDone, long end) {
+                                  int graphCount, long start, long vectorDone, long bm25Done, long graphDone,
+                                  long rerankDone, long end) {
         log.atInfo().addKeyValue("scope", scope).addKeyValue("vectorCount", vectorCount)
             .addKeyValue("bm25Count", bm25Count).addKeyValue("fusedCount", fusedCount)
-            .addKeyValue("passageCount", passageCount)
+            .addKeyValue("passageCount", passageCount).addKeyValue("graphCount", graphCount)
             .addKeyValue("vectorMs", (vectorDone - start) / 1_000_000)
             .addKeyValue("bm25Ms", (bm25Done - vectorDone) / 1_000_000)
-            .addKeyValue("rerankMs", (rerankDone - bm25Done) / 1_000_000)
+            .addKeyValue("graphMs", (graphDone - bm25Done) / 1_000_000)
+            .addKeyValue("rerankMs", (rerankDone - graphDone) / 1_000_000)
             .addKeyValue("passageMs", (end - rerankDone) / 1_000_000)
             .log("retrieval_completed");
     }
 
-    private static List<Document> fuse(List<Document> semantic, List<Document> lexical) {
+    private List<Document> fuse(List<Document> semantic, List<Document> lexical) {
         Map<String, Document> byId = new LinkedHashMap<>();
         Map<String, Double> scores = new LinkedHashMap<>();
         addRanks(semantic, byId, scores);
         addRanks(lexical, byId, scores);
         return byId.keySet().stream().sorted(Comparator.<String>comparingDouble(scores::get).reversed())
-            .limit(TOP_K).map(byId::get).toList();
+            .limit(rerankCandidates).map(byId::get).toList();
+    }
+
+    private List<Document> withGraph(List<Document> baseline, List<Document> expanded) {
+        Map<String, Document> selected = new LinkedHashMap<>();
+        int reserved = Math.min(2, expanded.size());
+        baseline.stream().limit(rerankCandidates - reserved).forEach(d -> selected.put(d.getId(), d));
+        for (Document doc : expanded) {
+            if (selected.size() >= rerankCandidates) break;
+            if ("SHARED".equals(doc.getMetadata().get("scope"))) selected.putIfAbsent(doc.getId(), doc);
+        }
+        for (Document doc : baseline) {
+            if (selected.size() >= rerankCandidates) break;
+            selected.putIfAbsent(doc.getId(), doc);
+        }
+        return List.copyOf(selected.values());
     }
 
     private static void addRanks(List<Document> docs, Map<String, Document> byId, Map<String, Double> scores) {
