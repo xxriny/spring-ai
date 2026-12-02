@@ -26,6 +26,7 @@ public class RetrievalService {
     private static final Logger log = LoggerFactory.getLogger(RetrievalService.class);
     private static final int TOP_K = 10;
     private static final int PASSAGE_K = 3;
+    private static final int GRAPH_POOL_K = 20;
     private static final int RRF_K = 60;
     private final VectorIndex vectors;
     private final Reranker reranker;
@@ -108,9 +109,17 @@ public class RetrievalService {
         int graphCount = 0;
         if (graphEnabled && graph != null && "SHARED".equals(scope) && !fused.isEmpty()) {
             List<String> baselineIds = fused.stream().map(Document::getId).toList();
-            List<Document> expanded = graph.expandShared(fused.stream().limit(3).map(Document::getId).toList(), 2, 2);
+            Map<String, Document> eligible = new LinkedHashMap<>();
+            for (Document doc : graph.expandShared(fused.stream().limit(3).map(Document::getId).toList(), 2, GRAPH_POOL_K)) {
+                if ("SHARED".equals(doc.getMetadata().get("scope")) && !baselineIds.contains(doc.getId()))
+                    eligible.putIfAbsent(doc.getId(), doc);
+            }
+            List<Document> expanded = eligible.values().stream()
+                .sorted(Comparator.comparingInt((Document d) -> headerScore(d.getText(), query)).reversed()
+                    .thenComparing(Document::getId))
+                .limit(2).toList();
             fused = withGraph(fused, expanded);
-            graphCount = (int) fused.stream().filter(d -> !baselineIds.contains(d.getId())).count();
+            graphCount = expanded.size();
         }
         long graphDone = System.nanoTime();
         List<SearchHitDto> vectorHits = hits(semantic);

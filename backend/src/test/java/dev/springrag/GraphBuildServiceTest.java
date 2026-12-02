@@ -53,6 +53,16 @@ class GraphBuildServiceTest {
         assertNull(saved.get());
     }
 
+    @Test @DisplayName("모델이 빈 관계 목록을 반환해도 기존 그래프를 교체하지 않는다")
+    void emptyExtractionDoesNotEraseExistingGraph() {
+        AtomicReference<List<GraphIndex.Relation>> saved = new AtomicReference<>();
+        GraphIndex index = new StubIndex(List.of(new Document("one", "A uses B.", Map.of())), saved);
+        GraphRelationExtractor extractor = chunk -> List.of();
+
+        assertEquals(0, new GraphBuildService(index, extractor).buildShared(UUID.randomUUID(), 1));
+        assertNull(saved.get());
+    }
+
     private record StubIndex(List<Document> chunks, AtomicReference<List<GraphIndex.Relation>> saved) implements GraphIndex {
         @Override public List<Document> sourceChunks(UUID documentId) { return chunks; }
         @Override public void replaceShared(UUID documentId, List<Relation> relations, String extractorModel) { saved.set(relations); }

@@ -56,7 +56,7 @@ public class JdbcGraphIndex implements GraphIndex {
 
     @Override public List<Document> expandShared(List<String> seedChunkIds, int hops, int limit) {
         if (seedChunkIds.isEmpty()) return List.of();
-        if (seedChunkIds.size() > 10 || hops < 1 || hops > 2 || limit < 1 || limit > 5)
+        if (seedChunkIds.size() > 10 || hops < 1 || hops > 2 || limit < 1 || limit > 20)
             throw new IllegalArgumentException("그래프 탐색 범위가 올바르지 않습니다");
         String placeholders = String.join(",", Collections.nCopies(seedChunkIds.size(), "?"));
         String sql = "WITH RECURSIVE reachable(entity,depth) AS ("
@@ -67,12 +67,14 @@ public class JdbcGraphIndex implements GraphIndex {
             + "UNION SELECT CASE WHEN r.source_key=w.entity THEN r.target_key ELSE r.source_key END,w.depth+1 "
             + "FROM reachable w JOIN graph_relation r ON r.source_key=w.entity OR r.target_key=w.entity "
             + "JOIN knowledge_document d ON d.id=r.document_id WHERE d.scope='SHARED' AND w.depth<?) "
-            + "SELECT DISTINCT v.id::text,v.content,v.metadata::text FROM graph_relation r "
+            + "SELECT v.id::text,v.content,v.metadata::text FROM ("
+            + "SELECT r.evidence_chunk_id,MIN(w.depth) AS distance FROM graph_relation r "
             + "JOIN knowledge_document d ON d.id=r.document_id "
             + "JOIN reachable w ON (r.source_key=w.entity OR r.target_key=w.entity) AND w.depth<? "
-            + "JOIN vector_store v ON v.id::text=r.evidence_chunk_id "
             + "WHERE d.scope='SHARED' AND r.evidence_chunk_id NOT IN (" + placeholders + ") "
-            + "ORDER BY v.id::text LIMIT ?";
+            + "GROUP BY r.evidence_chunk_id) ranked "
+            + "JOIN vector_store v ON v.id::text=ranked.evidence_chunk_id "
+            + "ORDER BY ranked.distance,v.id::text LIMIT ?";
         List<Object> args = new ArrayList<>(seedChunkIds);
         args.addAll(seedChunkIds);
         args.add(hops);

@@ -177,7 +177,7 @@ npm --prefix frontend run dev
    docker compose -f infrastructure/compose.yaml exec -T db psql -U springrag -d springrag -c "SELECT id,title FROM knowledge_document WHERE scope='SHARED' ORDER BY created_at;"
    ```
 
-2. 평소와 같이 `.env`를 읽은 백엔드 터미널에서 아래 명령을 실행한다. `<문서 UUID>`는 위 결과의 실제 ID로 바꾼다. 해당 문서에 청크가 20개보다 많으면 **Ollama 호출 전에 실패**한다. 그때는 청크 수를 확인한 뒤 `APP_GRAPH_MAX_CHUNKS`를 필요한 수로 올리되 100 이하로 둔다. 성공 시 `graph_build_completed` 로그에 문서 ID, 저장 관계 수, 상한이 남는다. 모델 출력이 잘못되거나 근거가 없으면 기존 그래프를 보존한다.
+2. 평소와 같이 `.env`를 읽은 백엔드 터미널에서 아래 명령을 실행한다. `<문서 UUID>`는 위 결과의 실제 ID로 바꾼다. 해당 문서에 청크가 20개보다 많으면 **Ollama 호출 전에 실패**한다. 그때는 청크 수를 확인한 뒤 `APP_GRAPH_MAX_CHUNKS`를 필요한 수로 올리되 100 이하로 둔다. 시작 이벤트에서 임베딩 모델 호환성을 먼저 확인하고, 그 다음 관계를 추출한다. 성공 시 `graph_build_completed` 로그에 문서 ID, 저장 관계 수, 상한이 남는다. 모델 출력이 잘못되거나 유효한 관계가 없으면 기존 그래프를 보존한다.
 
    ```bash
    APP_GRAPH_REBUILD_DOCUMENT_ID=<문서 UUID> APP_GRAPH_MAX_CHUNKS=20 mvn -pl backend spring-boot:run

@@ -61,6 +61,7 @@ public class GraphBuildService {
         }
         if (valid.isEmpty() && rejected > 0)
             throw new IllegalArgumentException("원문으로 확인된 관계가 없어 기존 그래프를 유지합니다");
+        if (valid.isEmpty()) return 0;
         index.replaceShared(documentId, valid, extractor.modelId());
         return valid.size();
     }

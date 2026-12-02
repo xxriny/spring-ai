@@ -31,7 +31,7 @@ class RetrievalServiceTest {
             @Override public List<Document> expandShared(List<String> seeds, int hops, int limit) {
                 assertEquals(List.of("base-0", "base-1", "base-2"), seeds);
                 assertEquals(2, hops);
-                assertEquals(2, limit);
+                assertEquals(20, limit);
                 return List.of(doc("graph-1", "연결 근거", "SHARED", "", "graph-doc", 0),
                     doc("private", "개인 내용", "PRIVATE", "alice", "secret", 0));
             }
@@ -57,6 +57,28 @@ class RetrievalServiceTest {
             .search("근거", "PRIVATE", "alice").candidates().size());
         assertEquals(1, new RetrievalService(source, (query, texts) -> List.of(1.0), emptyDao(), graph, 5, false)
             .search("근거", "SHARED", "alice").candidates().size());
+    }
+
+    @Test @DisplayName("연결 청크가 많으면 질문과 맞는 근거를 두 후보 안에 남긴다")
+    void graphCandidatesAreRankedBeforeTwoAreSelected() {
+        List<Document> semantic = new ArrayList<>();
+        for (int i = 0; i < 5; i++) semantic.add(doc("base-" + i, "기본 근거", "SHARED", "", "doc-" + i, 0));
+        var graph = new GraphIndex() {
+            @Override public List<Document> sourceChunks(java.util.UUID id) { throw new AssertionError(); }
+            @Override public void replaceShared(java.util.UUID id, List<Relation> relations, String model) { throw new AssertionError(); }
+            @Override public List<Document> expandShared(List<String> seeds, int hops, int limit) {
+                assertTrue(limit >= 3);
+                return List.of(doc("a", "unrelated first", "SHARED", "", "graph-a", 0),
+                    doc("b", "unrelated second", "SHARED", "", "graph-b", 0),
+                    doc("z", "ChatClient uses MessageChatMemoryAdvisor", "SHARED", "", "graph-z", 0));
+            }
+        };
+        var result = new RetrievalService(vectorStore(new AtomicReference<>(), semantic),
+            (query, texts) -> texts.stream().map(t -> t.contains("MessageChatMemoryAdvisor") ? 10.0 : 1.0).toList(),
+            emptyDao(), graph, 5, true).search("ChatClient MessageChatMemoryAdvisor", "SHARED", "alice");
+        assertTrue(result.candidates().stream().anyMatch(h -> h.chunkId().equals("z")));
+        assertEquals("z", result.passages().get(0).chunkId());
+        assertEquals(5, result.candidates().size());
     }
     @Test @DisplayName("BM25 단독 결과도 결합하고 상위 세 건만 passage로 만든다")
     void bm25OnlyHitSurvivesFusionAndOnlyTopThreeBecomePassages() {
